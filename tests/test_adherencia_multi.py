@@ -272,7 +272,9 @@ def test_el_descanso_respetado_no_cambia():
 
 
 def test_una_actividad_en_dia_de_descanso_se_sigue_senalando():
-    r = _adh([sesion(0, distancia_km=5.0)])
+    # 3km no calzan con ninguna sesion no hecha (V pide 6km): si calzaran, se
+    # emparejarian como sesion movida (ver test_sesiones_movidas.py).
+    r = _adh([sesion(0, distancia_km=3.0)])
     d = _dia(r, "L")
     assert d.estado == adherencia.DESCANSO_ROTO
     assert r.no_planificadas == ("L",)

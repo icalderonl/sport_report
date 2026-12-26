@@ -29,7 +29,7 @@ Con `hasta` se evalua una semana en curso: los dias posteriores quedan en estado
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
@@ -80,6 +80,11 @@ class DiaAdherencia:
     # Corridas planificadas ese dia. Pesa el porcentaje global: un dia con dos
     # sesiones cumplidas vale dos, no una.
     corridas_planificadas: int = 0
+    # Sesion cambiada de dia. En el dia planificado y no hecho, `movida_a` es la
+    # letra del dia de descanso en que se hizo; en ese descanso, `movida_desde`
+    # es la letra del dia planificado. Ver `_emparejar_movidas`.
+    movida_a: str | None = None
+    movida_desde: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -96,6 +101,8 @@ class DiaAdherencia:
             "actividades": list(self.actividades),
             "recuperacion_km": self.recuperacion_km,
             "fuerza": self.fuerza,
+            "movida_a": self.movida_a,
+            "movida_desde": self.movida_desde,
         }
 
 
@@ -115,6 +122,9 @@ class ResumenAdherencia:
     fuerza_planificadas: int = 0
     fuerza_cumplidas: int = 0
     no_planificadas: tuple[str, ...] = ()
+    # Pares (dia planificado, dia en que se hizo) emparejados por
+    # `_emparejar_movidas`.
+    movidas: tuple[tuple[str, str], ...] = ()
     avisos: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -146,6 +156,7 @@ class ResumenAdherencia:
                 "cumplidas": self.fuerza_cumplidas,
             },
             "no_planificadas": list(self.no_planificadas),
+            "movidas": [{"planificada": p, "hecha": h} for p, h in self.movidas],
             "avisos": list(self.avisos),
         }
 
@@ -420,6 +431,101 @@ def _dia_pendiente(planificadas: Sequence[Sesion], fecha: date) -> DiaAdherencia
     )
 
 
+_NOMBRE_DIA = {
+    "L": "lunes", "M": "martes", "W": "miercoles", "J": "jueves",
+    "V": "viernes", "S": "sabado", "D": "domingo",
+}
+
+
+def _emparejar_movidas(
+    dias: Sequence[DiaAdherencia],
+    plan: PlanSemanal,
+    por_fecha: Mapping[date, Sequence[SesionReal]],
+    umbrales: Umbrales,
+    vueltas: Mapping[tuple[str, str], Sequence[Vuelta]],
+) -> tuple[list[DiaAdherencia], tuple[tuple[str, str], ...]]:
+    """Empareja sesiones no hechas con corridas hechas en un dia de descanso.
+
+    Caso tipico: el plan pedia 10km el martes, el martes no hubo nada y el
+    miercoles (descanso) se corrieron 10km. Sin esto el reporte dice "martes NO"
+    y "miercoles actividad no planificada", cuando lo que paso es que la sesion
+    se cambio de dia.
+
+    Criterio, a proposito estricto para no inventar cumplimientos:
+    - solo dias planificados y ya pasados SIN ninguna corrida (`sin_sesion`),
+      contra dias de descanso CON corridas (`actividad_no_planificada`), de la
+      misma semana, en cualquier direccion (adelantada o atrasada);
+    - las corridas del descanso se evaluan contra el plan del dia no hecho con
+      la misma regla de siempre (`_evaluar_dia`, unidad nativa, descuento de
+      recuperacion si hay `estructura=`), y solo se emparejan si el resultado
+      queda en la banda de cumplida. Un trote corto en el descanso frente a una
+      larga no hecha NO es la larga movida: ambos dias quedan como estaban;
+    - con varios candidatos gana el dia mas cercano (una sesion se suele correr
+      uno o dos dias antes o despues) y, a igualdad, el porcentaje mas cercano
+      a 100. Cada dia se usa una sola vez. No hay dato del tipo real de la
+      corrida (series, larga...): el emparejamiento es solo por volumen.
+
+    El dia planificado pasa a contar como cumplido (con `movida_a`). El descanso
+    sigue como `actividad_no_planificada`, porque ese dia no se descanso, pero
+    lleva `movida_desde` y sale de `no_planificadas`.
+    """
+    por_letra = {d.dia: i for i, d in enumerate(dias)}
+    no_hechos = [d for d in dias if d.estado == SIN_SESION]
+    descansos = [
+        d
+        for d in dias
+        if d.estado == DESCANSO_ROTO
+        and any(s.es_run for s in por_fecha.get(date.fromisoformat(d.fecha), ()))
+    ]
+    candidatos: list[tuple[float, int, DiaAdherencia, DiaAdherencia, DiaAdherencia]] = []
+    for falta in no_hechos:
+        for desc in descansos:
+            fecha_desc = date.fromisoformat(desc.fecha)
+            corridas = [s for s in por_fecha.get(fecha_desc, ()) if s.es_run]
+            evaluado = _evaluar_dia(
+                plan.dia(falta.dia),
+                date.fromisoformat(falta.fecha),
+                corridas,
+                plan.fuerza_completada.get(falta.dia, False),
+                umbrales,
+                vueltas,
+            )
+            if evaluado.estado != CUMPLIDA or evaluado.pct is None:
+                continue
+            distancia = abs((fecha_desc - date.fromisoformat(falta.fecha)).days)
+            candidatos.append((abs(evaluado.pct - 100), distancia, falta, desc, evaluado))
+
+    candidatos.sort(key=lambda c: (c[1], c[0], c[2].fecha, c[3].fecha))
+    nuevos = list(dias)
+    usados: set[str] = set()
+    pares: list[tuple[str, str]] = []
+    for _, _, falta, desc, evaluado in candidatos:
+        if falta.dia in usados or desc.dia in usados:
+            continue
+        usados.update((falta.dia, desc.dia))
+        pares.append((falta.dia, desc.dia))
+        nombre_desc = _NOMBRE_DIA.get(desc.dia, desc.dia)
+        nota = f"hecha el {nombre_desc} ({desc.fecha}), dia de descanso en el plan"
+        nuevos[por_letra[falta.dia]] = replace(
+            evaluado,
+            nota=nota + ("; " + evaluado.nota if evaluado.nota else ""),
+            movida_a=desc.dia,
+        )
+        tipos = "/".join(
+            s.tipo for s in plan.dia(falta.dia) if not s.es_fuerza and not s.es_descanso
+        )
+        nuevos[por_letra[desc.dia]] = replace(
+            desc,
+            nota=(
+                f"descanso no tomado: se hizo la sesion del "
+                f"{_NOMBRE_DIA.get(falta.dia, falta.dia)} ({tipos})"
+            ),
+            movida_desde=falta.dia,
+        )
+    pares.sort(key=lambda p: ORDEN_DIAS.index(p[0]))
+    return nuevos, tuple(pares)
+
+
 def calcular(
     plan: PlanSemanal | None,
     rango: RangoSemana,
@@ -490,6 +596,8 @@ def calcular(
             )
         )
 
+    dias, movidas = _emparejar_movidas(dias, plan, por_fecha, umbrales, vueltas)
+
     # Se cuentan SESIONES planificadas, no dias: un dia con dos corridas
     # cumplidas vale dos. Con una sesion por dia el numero es el de siempre.
     evaluados = [d for d in dias if d.estado in (CUMPLIDA, BAJO_PLAN, SOBRE_PLAN, SIN_SESION)]
@@ -541,6 +649,9 @@ def calcular(
             if d.estado == FUERZA_OK
             or (d.fuerza or {}).get("estado") == FUERZA_OK
         ),
-        no_planificadas=tuple(d.dia for d in dias if d.estado == DESCANSO_ROTO),
+        no_planificadas=tuple(
+            d.dia for d in dias if d.estado == DESCANSO_ROTO and d.movida_desde is None
+        ),
+        movidas=movidas,
         avisos=tuple(avisos),
     )

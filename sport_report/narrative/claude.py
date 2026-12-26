@@ -71,6 +71,10 @@ Como leer el JSON:
   de adherencia ni de volumen planificado. Resume lo realizado con ese bloque,
   cada deporte en su unidad (km de running, minutos de ciclismo, sesiones de
   fuerza) y sin sumar deportes entre si.
+- Un dia con "movida_a" es una sesion planificada que se hizo otro dia (el de
+  "movida_a", que en el plan era descanso) y cuenta como cumplida. Su descanso
+  lleva "movida_desde". Dilo como sesion cambiada de dia, no como sesion no
+  hecha ni como actividad fuera del plan. "adherencia"."movidas" las lista.
 - Una adherencia con "pct": null es un DATO FALTANTE, no un incumplimiento. Nunca
   la presentes como sesion no hecha.
 - Los valores de "umbrales" son de literatura general, no estan calibrados a este

@@ -51,6 +51,10 @@ MARCAS = {
     "pendiente": " ",
 }
 
+# Descanso en el que se hizo una sesion de otro dia: no es una actividad
+# fuera del plan, es la misma sesion cambiada de dia.
+MARCAS_MOVIDA = "<>"
+
 MESES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
@@ -105,6 +109,9 @@ def _linea_dia(d: dict) -> str:
         return f"[{marca}] {dia}  {objetivo} (pendiente){cola}"
 
     if tipo == "rest":
+        if d.get("movida_desde"):
+            desde = NOMBRE_DIA.get(d["movida_desde"], d["movida_desde"])
+            return f"[{MARCAS_MOVIDA}] {dia}  sesion del {desde} hecha aca"
         cola = d["nota"] if d["nota"] else "descanso"
         return f"[{marca}] {dia}  {cola}"
     if tipo == "fuerza":
@@ -117,6 +124,8 @@ def _linea_dia(d: dict) -> str:
         real = "sin dato" if d["estado"] == "dato_faltante" else "no registrada"
         return f"[{marca}] {dia}  {tipo} {obj} -> {real}{_cola_fuerza(d)}"
     linea = f"[{marca}] {dia}  {tipo} {obj} -> {_num(d['real'], u)} ({_num(d['pct'], '%')})"
+    if d.get("movida_a"):
+        linea += f" el {NOMBRE_DIA.get(d['movida_a'], d['movida_a'])}"
     # La comparacion de una sesion con `estructura=` deja fuera la recuperacion
     # trotada. Sin decirlo, la linea parece contradecir el volumen de la semana.
     # Va pegada a la cifra de la corrida, antes de la fuerza, que es de otra cosa.
